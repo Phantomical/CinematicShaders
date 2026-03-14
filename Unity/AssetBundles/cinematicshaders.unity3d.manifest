@@ -1,0 +1,20 @@
+ManifestFileVersion: 0
+CRC: 1039157012
+Hashes:
+  AssetFileHash:
+    serializedVersion: 2
+    Hash: 552eddf6b7a75c54ed9453eb672e96ae
+  TypeTreeHash:
+    serializedVersion: 2
+    Hash: d6617f579a21db6914d356f34a6c9a37
+HashAppended: 0
+ClassTypes:
+- Class: 48
+  Script: {instanceID: 0}
+- Class: 72
+  Script: {instanceID: 0}
+SerializeReferenceClassIdentifiers: []
+Assets:
+- Assets/Shaders/StarFieldPass2.shader
+- Assets/Shaders/StarFieldPass1.compute
+Dependencies: []
