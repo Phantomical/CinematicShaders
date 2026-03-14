@@ -30,6 +30,7 @@ namespace CinematicShaders.Core
 
         void Start()
         {
+            ShaderManager.ModuleManagerPostLoad();
             GTAOSettings.Load();
             StarfieldSettings.Load();
             // If we're already in a game session, re-apply per-save settings to override
@@ -175,16 +176,7 @@ namespace CinematicShaders.Core
                 /* DLL already unloaded, ignore */
             }
 
-            // Shutdown Starfield
-            try
-            {
-                if (StarfieldNative.IsLoaded)
-                    StarfieldNative.CR_StarfieldShutdown();
-            }
-            catch (System.Exception)
-            {
-                /* DLL already unloaded, ignore */
-            }
+            // Starfield uses managed rendering - no native shutdown needed
 
             Instance = null;
         }

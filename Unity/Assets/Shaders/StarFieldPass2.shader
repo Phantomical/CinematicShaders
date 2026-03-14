@@ -3,6 +3,16 @@ Shader "CinematicShaders/StarFieldPass2"
     Properties
     {
         _MainTex ("Star HDR Texture", 2D) = "black" {}
+        _ScreenSize ("Screen Size", Vector) = (1920, 1080, 0, 0)
+        _InvScreenSize ("Inv Screen Size", Vector) = (0.000521, 0.000926, 0, 0)
+        _BloomThreshold ("Bloom Threshold", Float) = 0.08
+        _BloomIntensity ("Bloom Intensity", Float) = 0.5
+        _DepthThreshold ("Depth Threshold", Float) = 0.0
+        _ExposureEV ("Exposure EV", Float) = 0.0
+        [Toggle] _EnableTonemapping ("Enable Tonemapping", Int) = 1
+        _ExtinctionZenith ("Extinction Zenith", Float) = 1.0
+        _ExtinctionHorizon ("Extinction Horizon", Float) = 1.0
+        _AtmosphereUp ("Atmosphere Up", Vector) = (0, 1, 0, 0)
     }
     SubShader
     {
@@ -30,19 +40,19 @@ Shader "CinematicShaders/StarFieldPass2"
             Texture2D<float3> _MainTex;
             SamplerState sampler_MainTex;
 
-            // Composite parameters (globals, no cbuffer)
-            float2 ScreenSize;
-            float2 InvScreenSize;
-            float BloomThreshold;
-            float BloomIntensity;
-            float DepthThreshold;
-            float ExposureEV;
-            int EnableTonemapping;
+            // Composite parameters
+            float2 _ScreenSize;
+            float2 _InvScreenSize;
+            float _BloomThreshold;
+            float _BloomIntensity;
+            float _DepthThreshold;
+            float _ExposureEV;
+            int _EnableTonemapping;
 
             // Atmospheric extinction
-            float ExtinctionZenith;
-            float ExtinctionHorizon;
-            float3 AtmosphereUp;
+            float _ExtinctionZenith;
+            float _ExtinctionHorizon;
+            float3 _AtmosphereUp;
 
             // ============================================
             // Fullscreen triangle vertex shader
@@ -83,7 +93,7 @@ Shader "CinematicShaders/StarFieldPass2"
                 [unroll]
                 for (int i = 1; i < 3; i++)
                 {
-                    float2 offset = direction * Offsets[i] * InvScreenSize;
+                    float2 offset = direction * Offsets[i] * _InvScreenSize;
 
                     tap = _MainTex.SampleLevel(sampler_MainTex, uv + offset, 0);
                     color += max(tap - threshold, 0.0) * Weights[i];
@@ -107,22 +117,22 @@ Shader "CinematicShaders/StarFieldPass2"
                 float distFromCenter = length(centerOffset) * 2.0;
                 float t = saturate(distFromCenter);
                 t = t * t;
-                float extinction = lerp(ExtinctionZenith, ExtinctionHorizon, t);
+                float extinction = lerp(_ExtinctionZenith, _ExtinctionHorizon, t);
 
                 // Sample base star color with atmospheric extinction
                 float3 starColor = _MainTex.Sample(sampler_MainTex, uv) * extinction;
 
                 // Separable Gaussian blur on thresholded values (bright stars only)
                 // Extinction applied before bloom to prevent artifacts from dimmed stars
-                float3 bloomH = SampleBloom(uv, float2(1.0, 0.0), BloomThreshold) * extinction;
-                float3 bloomV = SampleBloom(uv, float2(0.0, 1.0), BloomThreshold) * extinction;
+                float3 bloomH = SampleBloom(uv, float2(1.0, 0.0), _BloomThreshold) * extinction;
+                float3 bloomV = SampleBloom(uv, float2(0.0, 1.0), _BloomThreshold) * extinction;
                 float3 bloom = (bloomH + bloomV) * 0.5;
 
                 // Add bloom contribution
-                float3 finalStarColor = starColor + bloom * BloomIntensity;
+                float3 finalStarColor = starColor + bloom * _BloomIntensity;
 
                 // ACES tonemapping if enabled
-                if (EnableTonemapping > 0)
+                if (_EnableTonemapping > 0)
                 {
                     finalStarColor = aces_filmic(finalStarColor);
                     finalStarColor = pow(max(finalStarColor, 0.0), 1.0 / 2.2);

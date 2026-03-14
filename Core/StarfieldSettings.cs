@@ -1,5 +1,5 @@
-﻿using CinematicShaders.Core;
-using CinematicShaders.Native;
+﻿using CinematicShaders.Native;
+using CinematicShaders.Shaders.Starfield;
 using UnityEngine;
 
 namespace CinematicShaders.Core
@@ -141,9 +141,9 @@ namespace CinematicShaders.Core
             }
         }
 
-        public static void PushSettingsToNative()
+        public static void PushSettings()
         {
-            if (!StarfieldNative.IsLoaded)
+            if (!ShaderManager.IsLoaded)
                 return;
 
             // Safety: Ensure catalog size is valid
@@ -173,44 +173,12 @@ namespace CinematicShaders.Core
                 !Mathf.Approximately(BulgeNoiseScale, _lastBulgeNoiseScale) ||
                 !Mathf.Approximately(BulgeNoiseStrength, _lastBulgeNoiseStrength);
 
-            // Update native settings (exposure, generation params, etc.) - always done
-            // Note: Atmospheric extinction is passed per-frame via SetCameraMatrices
-            var nativeSettings = new StarfieldNative.StarfieldSettingsNative
-            {
-                Exposure = Exposure,
-                BlurPixels = BlurPixels,
-                MinMagnitude = MinMagnitude,
-                MaxMagnitude = MaxMagnitude,
-                MagnitudeBias = MagnitudeBias,
-                HeroCount = HeroCount,
-                Clustering = Clustering,
-                PopulationBias = PopulationBias,
-                MainSequenceStrength = MainSequenceStrength,
-                RedGiantFrequency = RedGiantFrequency,
-                GalacticFlatness = GalacticFlatness,
-                GalacticDiscFalloff = GalacticDiscFalloff,
-                BandCenterBoost = BandCenterBoost,
-                BandCoreSharpness = BandCoreSharpness,
-                BulgeIntensity = BulgeIntensity,
-                BulgeWidth = BulgeWidth,
-                BulgeHeight = BulgeHeight,
-                BulgeSoftness = BulgeSoftness,
-                BulgeNoiseScale = BulgeNoiseScale,
-                BulgeNoiseStrength = BulgeNoiseStrength,
-                BloomThreshold = BloomThreshold,
-                BloomIntensity = BloomIntensity,
-                ColorSaturation = ColorSaturation,
-                RotationX = RotationX,
-                RotationY = RotationY,
-                RotationZ = RotationZ
-            };
-
-            StarfieldNative.CR_StarfieldSetSettings(ref nativeSettings);
+            // Rendering uniforms are now set per-frame by the compositor in OnCameraPreRender
 
             // Check if we need to load an existing catalog
             bool catalogPathExists = !string.IsNullOrEmpty(ActiveCatalogPath) && System.IO.File.Exists(ActiveCatalogPath);
             bool shouldLoadCatalog = _catalogNeedsReload && EnableStarfield && catalogPathExists;
-            
+
             UnityEngine.Debug.Log($"[StarfieldSettings] Catalog check: needsReload={_catalogNeedsReload}, enabled={EnableStarfield}, pathExists={catalogPathExists}, path={ActiveCatalogPath}");
 
             // Check if we need to generate a new catalog
@@ -227,8 +195,6 @@ namespace CinematicShaders.Core
                     if (StarCatalogManager.LoadCatalog(ActiveCatalogPath))
                     {
                         _catalogNeedsReload = false;
-                        // Catalog loaded successfully - DO NOT generate in this same frame
-                        // SyncTrackingVars() was called by LoadCatalog, so next frame won't detect changes
                         shouldGenerateCatalog = false;
                     }
                     else
@@ -262,7 +228,6 @@ namespace CinematicShaders.Core
                 catch (System.Exception ex)
                 {
                     UnityEngine.Debug.LogError($"[StarfieldSettings] Failed to load catalog: {ex}");
-                    // Fall through to generation if loading fails
                     shouldGenerateCatalog = true;
                 }
             }
@@ -272,7 +237,38 @@ namespace CinematicShaders.Core
                 try
                 {
                     UnityEngine.Debug.Log($"[StarfieldSettings] Generating new catalog: seed={CatalogSeed}, size={CatalogSize}");
-                    StarfieldNative.CR_StarfieldGenerateCatalog(CatalogSeed, CatalogSize);
+
+                    var genParams = new StarfieldCatalogGenerator.GenerationParams
+                    {
+                        Seed = CatalogSeed,
+                        RequestedCount = CatalogSize,
+                        HeroCount = HeroCount,
+                        Clustering = Clustering,
+                        MinMagnitude = MinMagnitude,
+                        MaxMagnitude = MaxMagnitude,
+                        MagnitudeBias = MagnitudeBias,
+                        PopulationBias = PopulationBias,
+                        MainSequenceStrength = MainSequenceStrength,
+                        RedGiantFrequency = RedGiantFrequency,
+                        ColorSaturation = ColorSaturation,
+                        GalacticPlaneNormal = new Vector3(0, 1, 0),
+                        BulgeCenterDirection = new Vector3(1, 0, 0),
+                        GalacticFlatness = GalacticFlatness,
+                        GalacticDiscFalloff = GalacticDiscFalloff,
+                        BandCenterBoost = BandCenterBoost,
+                        BandCoreSharpness = BandCoreSharpness,
+                        BulgeIntensity = BulgeIntensity,
+                        BulgeWidth = BulgeWidth,
+                        BulgeHeight = BulgeHeight,
+                        BulgeSoftness = BulgeSoftness,
+                        BulgeNoiseScale = BulgeNoiseScale,
+                        BulgeNoiseStrength = BulgeNoiseStrength
+                    };
+
+                    var result = StarfieldCatalogGenerator.Generate(genParams);
+                    StarCatalogManager.SetCurrentCatalog(result.Stars, result.HeroCount);
+                    StarfieldManager.Compositor?.UploadCatalog(result.Stars, result.HeroCount);
+
                     _lastCatalogGenerationTime = currentTime;
                     _lastCatalogSeed = CatalogSeed;
                     _lastCatalogSize = CatalogSize;
@@ -296,7 +292,7 @@ namespace CinematicShaders.Core
                     _lastBulgeNoiseStrength = BulgeNoiseStrength;
                     _catalogNeedsRegeneration = false;
                     _catalogNeedsReload = false;
-                    
+
                     // Auto-save to current catalog file if one is active
                     if (!string.IsNullOrEmpty(ActiveCatalogPath) && !IsReadOnly)
                     {

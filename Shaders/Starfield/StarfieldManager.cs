@@ -1,5 +1,4 @@
 using CinematicShaders.Core;
-using CinematicShaders.Native;
 using UnityEngine;
 using System.Collections;
 
@@ -148,10 +147,10 @@ namespace CinematicShaders.Shaders.Starfield
         {
             Debug.Log("[StarfieldManager] Enabling starfield now...");
 
-            // Skip if native DLL not loaded
-            if (!StarfieldNative.IsLoaded)
+            // Skip if shaders not loaded
+            if (!ShaderManager.IsLoaded)
             {
-                Debug.LogWarning("[StarfieldManager] Cannot enable - native DLL not loaded");
+                Debug.LogWarning("[StarfieldManager] Cannot enable - shaders not loaded");
                 return;
             }
             
@@ -159,7 +158,7 @@ namespace CinematicShaders.Shaders.Starfield
             StarfieldSettings.InvalidateCatalogForReload();
             
             // Push settings (this will load the catalog)
-            StarfieldSettings.PushSettingsToNative();
+            StarfieldSettings.PushSettings();
 
             // Create persistent GameObject to host the compositor
             GameObject compositorHost = GameObject.Find("StarfieldCompositorHost");

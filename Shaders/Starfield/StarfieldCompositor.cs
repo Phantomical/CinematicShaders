@@ -1,5 +1,4 @@
-﻿using CinematicShaders.Core;
-using CinematicShaders.Native;
+using CinematicShaders.Core;
 using System;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -11,13 +10,22 @@ namespace CinematicShaders.Shaders.Starfield
         private Camera _scaledSpaceCamera;
         private int _lastScreenWidth;
         private int _lastScreenHeight;
-        private CommandBuffer _starfieldRenderBuffer;
         private bool _initialized = false;
         private int _frameIndex = 0;
 
         // Cached camera params to detect FOV changes
         private float _cachedFOV;
         private float _cachedAspect;
+
+        // Managed rendering resources
+        private ComputeShader _computeShader;
+        private int _computeKernel;
+        private Material _compositeMaterial;
+        private RenderTexture _hdrTexture;
+        private ComputeBuffer _starCatalogBuffer;
+        private CommandBuffer _commandBuffer;
+        private int _catalogSize;
+        private int _catalogHeroCount;
 
         void OnEnable()
         {
@@ -37,22 +45,23 @@ namespace CinematicShaders.Shaders.Starfield
 
         void OnDestroy()
         {
-            // Prevent any further rendering immediately
             _initialized = false;
 
             if (StarfieldManager.Compositor == this)
                 StarfieldManager.ClearCompositorReference();
 
             Cleanup();
-
-            // Invalidate native resources so they get recreated on next init
-            // This preserves the catalog while ensuring fresh GPU resources
-            StarfieldNative.InvalidateResources();
         }
 
         private void Initialize()
         {
-            // Find Galaxy Camera (renders first in all scenes with sky, handles all scene types)
+            if (!ShaderManager.IsLoaded)
+            {
+                Debug.Log("[StarfieldCompositor] Shaders not loaded - cannot initialize");
+                return;
+            }
+
+            // Find Galaxy Camera
             _scaledSpaceCamera = null;
             GameObject camObj = GameObject.Find("GalaxyCamera");
             if (camObj != null)
@@ -63,88 +72,185 @@ namespace CinematicShaders.Shaders.Starfield
             if (_scaledSpaceCamera == null)
             {
                 Debug.Log("[StarfieldCompositor] Galaxy Camera not found - will retry next frame");
-                // Don't disable immediately - let Update() retry
                 return;
             }
 
-            // Create render buffer for Pass 2 (composite stars)
-            _starfieldRenderBuffer = new CommandBuffer();
-            _starfieldRenderBuffer.name = "Procedural Starfield Render";
-            IntPtr renderEventFunc = StarfieldNative.CR_GetStarfieldRenderEventFunc();
-            _starfieldRenderBuffer.IssuePluginEvent(renderEventFunc, 0);
+            // Create compute shader instance and find kernel
+            _computeShader = Instantiate(ShaderManager.StarFieldPass1);
+            _computeKernel = _computeShader.FindKernel("CSMain");
 
-            // Attach to ScaledSpace camera BEFORE it renders planets (so stars appear behind)
-            _scaledSpaceCamera.AddCommandBuffer(CameraEvent.BeforeForwardOpaque, _starfieldRenderBuffer);
+            // Create composite material
+            _compositeMaterial = new Material(ShaderManager.StarFieldPass2);
+
+            // Create HDR render texture
+            _lastScreenWidth = _scaledSpaceCamera.pixelWidth;
+            _lastScreenHeight = _scaledSpaceCamera.pixelHeight;
+            _hdrTexture = CreateHDRTexture(_lastScreenWidth, _lastScreenHeight);
+
+            // Build command buffer if we have a catalog
+            RebuildCommandBuffer();
+
+            // Attach to GalaxyCamera
+            _scaledSpaceCamera.AddCommandBuffer(CameraEvent.BeforeForwardOpaque, _commandBuffer);
 
             _cachedFOV = _scaledSpaceCamera.fieldOfView;
             _cachedAspect = _scaledSpaceCamera.aspect;
-            _lastScreenWidth = Screen.width;
-            _lastScreenHeight = Screen.height;
 
             _initialized = true;
 
             // Ensure catalog is loaded/generated if settings indicate we should have one
-            if (StarfieldSettings.EnableStarfield && StarfieldNative.IsLoaded)
+            if (StarfieldSettings.EnableStarfield)
             {
-                // Check if native plugin has a catalog loaded
-                int nativeCatalogSize = StarfieldNative.GetCatalogSize();
-                if (nativeCatalogSize == 0)
+                if (_catalogSize == 0)
                 {
-                    // Native plugin has no catalog - force reload
-                    Debug.Log("[StarfieldCompositor] No catalog in native plugin, forcing reload...");
+                    Debug.Log("[StarfieldCompositor] No catalog loaded, forcing reload...");
                     StarfieldSettings.InvalidateCatalogForReload();
                 }
-                // Push settings (this will load/generate catalog if needed)
-                StarfieldSettings.PushSettingsToNative();
+                StarfieldSettings.PushSettings();
             }
-            
+
             Debug.Log("[StarfieldCompositor] Initialization complete");
+        }
+
+        private RenderTexture CreateHDRTexture(int width, int height)
+        {
+            RenderTextureFormat format;
+            if (SystemInfo.SupportsRenderTextureFormat(RenderTextureFormat.RGB111110Float))
+                format = RenderTextureFormat.RGB111110Float;
+            else
+                format = RenderTextureFormat.ARGBHalf;
+
+            var rt = new RenderTexture(width, height, 0, format, RenderTextureReadWrite.Linear);
+            rt.enableRandomWrite = true;
+            rt.filterMode = FilterMode.Bilinear;
+            rt.Create();
+            return rt;
+        }
+
+        private void RebuildCommandBuffer()
+        {
+            if (_commandBuffer != null)
+            {
+                if (_scaledSpaceCamera != null)
+                    _scaledSpaceCamera.RemoveCommandBuffer(CameraEvent.BeforeForwardOpaque, _commandBuffer);
+                _commandBuffer.Release();
+            }
+
+            _commandBuffer = new CommandBuffer();
+            _commandBuffer.name = "Procedural Starfield Render";
+
+            // Clear HDR texture
+            _commandBuffer.SetRenderTarget(_hdrTexture);
+            _commandBuffer.ClearRenderTarget(false, true, Color.black);
+
+            // Dispatch compute if we have a catalog
+            if (_starCatalogBuffer != null && _catalogSize > 0)
+            {
+                _commandBuffer.SetComputeTextureParam(_computeShader, _computeKernel, "OutputHDR", _hdrTexture);
+                _commandBuffer.SetComputeBufferParam(_computeShader, _computeKernel, "StarCatalog", _starCatalogBuffer);
+                int threadGroups = (_catalogSize + 63) / 64;
+                _commandBuffer.DispatchCompute(_computeShader, _computeKernel, threadGroups, 1, 1);
+            }
+
+            // Pass 2: fullscreen composite
+            _commandBuffer.SetGlobalTexture("_MainTex", _hdrTexture);
+            _commandBuffer.DrawProcedural(Matrix4x4.identity, _compositeMaterial, 0, MeshTopology.Triangles, 3);
+
+            // Re-attach if camera exists
+            if (_scaledSpaceCamera != null && _initialized)
+                _scaledSpaceCamera.AddCommandBuffer(CameraEvent.BeforeForwardOpaque, _commandBuffer);
+        }
+
+        public void UploadCatalog(StarData[] stars, int heroCount)
+        {
+            if (stars == null || stars.Length == 0)
+            {
+                Debug.LogWarning("[StarfieldCompositor] Cannot upload null or empty catalog");
+                return;
+            }
+
+            // Release old buffer
+            if (_starCatalogBuffer != null)
+            {
+                _starCatalogBuffer.Release();
+                _starCatalogBuffer = null;
+            }
+
+            _catalogSize = stars.Length;
+            _catalogHeroCount = heroCount;
+
+            // Create new buffer (stride = 48 bytes = sizeof(StarDataNative))
+            _starCatalogBuffer = new ComputeBuffer(_catalogSize, 48);
+            _starCatalogBuffer.SetData(stars);
+
+            // Rebuild command buffer with new dispatch count
+            if (_initialized)
+                RebuildCommandBuffer();
+
+            Debug.Log($"[StarfieldCompositor] Catalog uploaded: {_catalogSize} stars ({_catalogHeroCount} heroes)");
         }
 
         private void Cleanup()
         {
             _initialized = false;
 
-            // Remove command buffer from whichever camera it was attached to
-            if (_scaledSpaceCamera != null && _starfieldRenderBuffer != null)
+            if (_scaledSpaceCamera != null && _commandBuffer != null)
             {
-                _scaledSpaceCamera.RemoveCommandBuffer(CameraEvent.BeforeForwardOpaque, _starfieldRenderBuffer);
+                _scaledSpaceCamera.RemoveCommandBuffer(CameraEvent.BeforeForwardOpaque, _commandBuffer);
             }
 
-            if (_starfieldRenderBuffer != null)
+            if (_commandBuffer != null)
             {
-                _starfieldRenderBuffer.Release();
-                _starfieldRenderBuffer = null;
+                _commandBuffer.Release();
+                _commandBuffer = null;
+            }
+
+            if (_hdrTexture != null)
+            {
+                _hdrTexture.Release();
+                _hdrTexture = null;
+            }
+
+            if (_starCatalogBuffer != null)
+            {
+                _starCatalogBuffer.Release();
+                _starCatalogBuffer = null;
+            }
+
+            if (_compositeMaterial != null)
+            {
+                Destroy(_compositeMaterial);
+                _compositeMaterial = null;
+            }
+
+            if (_computeShader != null)
+            {
+                Destroy(_computeShader);
+                _computeShader = null;
             }
         }
 
         void OnCameraPreRender(Camera cam)
         {
-            // Only process for our target galaxy camera
             if (cam != _scaledSpaceCamera) return;
-
-            if (!_initialized || !StarfieldNative.IsLoaded || _scaledSpaceCamera == null)
-                return;
-            
-
+            if (!_initialized || _scaledSpaceCamera == null) return;
+            if (_computeShader == null || _compositeMaterial == null) return;
 
             float verticalFOV = _scaledSpaceCamera.fieldOfView * Mathf.Deg2Rad;
 
-            // Extract basis vectors in Surface Frame (rotating with planet)
+            // Extract basis vectors in Surface Frame
             Vector3 surfaceRight = _scaledSpaceCamera.transform.right;
             Vector3 surfaceUp = _scaledSpaceCamera.transform.up;
             Vector3 surfaceForward = _scaledSpaceCamera.transform.forward;
 
-            // Transform to Inertial Frame (fixed celestial frame) to counteract planetary rotation
+            // Transform to Inertial Frame to counteract planetary rotation
             QuaternionD inverseRotation = QuaternionD.Inverse(Planetarium.Rotation);
 
             Vector3 right = (Vector3)(inverseRotation * (Vector3d)surfaceRight);
             Vector3 up = (Vector3)(inverseRotation * (Vector3d)surfaceUp);
             Vector3 forward = (Vector3)(inverseRotation * (Vector3d)surfaceForward);
 
-            // Capture atmospheric extinction for this frame
-            // Guard against null refs during scene transitions when atmosphere data isn't ready yet
-            // I hate using try-catch to hide exceptions but I think it's appropriate here
+            // Atmospheric extinction
             AtmosphericScatteringData.RawData atmoRaw;
             AtmosphericScatteringData.CalculatedData atmoCalc;
             try
@@ -152,9 +258,8 @@ namespace CinematicShaders.Shaders.Starfield
                 atmoRaw = AtmosphericScatteringData.CaptureRawData();
                 atmoCalc = AtmosphericScatteringData.Calculate(atmoRaw);
             }
-            catch (Exception ex)
+            catch (Exception)
             {
-                // Scene transition - atmosphere not ready, use defaults (no extinction)
                 atmoRaw = new AtmosphericScatteringData.RawData { UpVector = Vector3.up };
                 atmoCalc = new AtmosphericScatteringData.CalculatedData
                 {
@@ -163,30 +268,63 @@ namespace CinematicShaders.Shaders.Starfield
                 };
             }
 
-            // Pass whiteTexture to bootstrap D3D11 device acquisition in native code
-            // (Texture2D.whiteTexture is a built-in 4x4 texture, no allocation/disposal needed)
-            StarfieldNative.CR_StarfieldSetCameraMatrices(
-                Texture2D.whiteTexture.GetNativeTexturePtr(),
-                _scaledSpaceCamera.pixelWidth,
-                _scaledSpaceCamera.pixelHeight,
-                verticalFOV,
-                _scaledSpaceCamera.aspect,
-                right,
-                up,
-                forward,
-                atmoCalc.ExtinctionZenith,
-                atmoCalc.ExtinctionHorizon,
-                atmoRaw.UpVector
-            );
+            int pixelWidth = _scaledSpaceCamera.pixelWidth;
+            int pixelHeight = _scaledSpaceCamera.pixelHeight;
 
-            _frameIndex = (_frameIndex + 1) & 7; // Temporal index 0-7
+            // Set compute shader uniforms
+            _computeShader.SetFloat("VerticalFOV", verticalFOV);
+            _computeShader.SetFloat("AspectRatio", _scaledSpaceCamera.aspect);
+            _computeShader.SetVector("CameraRight", right);
+            _computeShader.SetVector("CameraUp", up);
+            _computeShader.SetVector("CameraForward", forward);
+            _computeShader.SetFloat("MinMagnitude", StarfieldSettings.MinMagnitude);
+            _computeShader.SetFloat("MaxMagnitude", StarfieldSettings.MaxMagnitude);
+            _computeShader.SetFloat("MagnitudeBias", StarfieldSettings.MagnitudeBias);
+            _computeShader.SetInt("HeroCount", StarfieldSettings.HeroCount);
+            _computeShader.SetFloat("Clustering", StarfieldSettings.Clustering);
+            _computeShader.SetFloat("PopulationBias", StarfieldSettings.PopulationBias);
+            _computeShader.SetFloat("MainSequenceStrength", StarfieldSettings.MainSequenceStrength);
+            _computeShader.SetFloat("RedGiantFrequency", StarfieldSettings.RedGiantFrequency);
+            _computeShader.SetFloat("Exposure", StarfieldSettings.Exposure);
+            _computeShader.SetFloat("BlurPixels", StarfieldSettings.BlurPixels);
+            _computeShader.SetFloat("GalacticFlatness", StarfieldSettings.GalacticFlatness);
+            _computeShader.SetFloat("GalacticDiscFalloff", StarfieldSettings.GalacticDiscFalloff);
+            _computeShader.SetFloat("BandCenterBoost", StarfieldSettings.BandCenterBoost);
+            _computeShader.SetFloat("BandCoreSharpness", StarfieldSettings.BandCoreSharpness);
+            _computeShader.SetVector("GalacticPlaneNormal", new Vector4(0, 1, 0, 0));
+            _computeShader.SetFloat("BulgeIntensity", StarfieldSettings.BulgeIntensity);
+            _computeShader.SetVector("BulgeCenterDirection", new Vector4(1, 0, 0, 0));
+            _computeShader.SetFloat("BulgeWidth", StarfieldSettings.BulgeWidth);
+            _computeShader.SetFloat("BulgeHeight", StarfieldSettings.BulgeHeight);
+            _computeShader.SetFloat("BulgeSoftness", StarfieldSettings.BulgeSoftness);
+            _computeShader.SetFloat("BulgeNoiseScale", StarfieldSettings.BulgeNoiseScale);
+            _computeShader.SetFloat("BulgeNoiseStrength", StarfieldSettings.BulgeNoiseStrength);
+            _computeShader.SetFloats("ScreenSize", pixelWidth, pixelHeight);
+            _computeShader.SetFloats("InvScreenSize", 1.0f / pixelWidth, 1.0f / pixelHeight);
+            _computeShader.SetInt("FrameIndex", _frameIndex);
+            _computeShader.SetInt("CatalogSize", _catalogSize);
+            _computeShader.SetFloat("RotationX", StarfieldSettings.RotationX);
+            _computeShader.SetFloat("RotationY", StarfieldSettings.RotationY);
+            _computeShader.SetFloat("RotationZ", StarfieldSettings.RotationZ);
+
+            // Set material uniforms for Pass 2
+            _compositeMaterial.SetVector("_ScreenSize", new Vector4(pixelWidth, pixelHeight, 0, 0));
+            _compositeMaterial.SetVector("_InvScreenSize", new Vector4(1.0f / pixelWidth, 1.0f / pixelHeight, 0, 0));
+            _compositeMaterial.SetFloat("_BloomThreshold", StarfieldSettings.BloomThreshold);
+            _compositeMaterial.SetFloat("_BloomIntensity", StarfieldSettings.BloomIntensity);
+            _compositeMaterial.SetFloat("_ExtinctionZenith", atmoCalc.ExtinctionZenith);
+            _compositeMaterial.SetFloat("_ExtinctionHorizon", atmoCalc.ExtinctionHorizon);
+            _compositeMaterial.SetVector("_AtmosphereUp", atmoRaw.UpVector);
+            _compositeMaterial.SetInt("_EnableTonemapping", 1);
+
+            _frameIndex = (_frameIndex + 1) & 7;
         }
 
         void Update()
         {
             if (!_initialized) return;
 
-            // Handle ScaledSpace camera destruction (scene transitions)
+            // Handle camera destruction (scene transitions)
             if (_scaledSpaceCamera == null)
             {
                 Debug.Log("[StarfieldCompositor] ScaledSpace camera lost, cleaning up...");
@@ -194,32 +332,30 @@ namespace CinematicShaders.Shaders.Starfield
                 return;
             }
 
-            // Handle screen resize or camera change
+            // Handle screen resize
             if (Screen.width != _lastScreenWidth || Screen.height != _lastScreenHeight ||
                 _scaledSpaceCamera.pixelWidth != _lastScreenWidth ||
                 _scaledSpaceCamera.pixelHeight != _lastScreenHeight)
             {
-                // Reinitialize to catch new camera dimensions
-                Cleanup();
-                Initialize();
+                _lastScreenWidth = _scaledSpaceCamera.pixelWidth;
+                _lastScreenHeight = _scaledSpaceCamera.pixelHeight;
+
+                // Recreate HDR texture at new size
+                if (_hdrTexture != null)
+                    _hdrTexture.Release();
+                _hdrTexture = CreateHDRTexture(_lastScreenWidth, _lastScreenHeight);
+
+                // Rebuild command buffer with new texture
+                RebuildCommandBuffer();
                 return;
             }
 
-            // Handle FOV changes (Update camera matrices for shader)
+            // Handle FOV changes
             if (!Mathf.Approximately(_scaledSpaceCamera.fieldOfView, _cachedFOV) ||
                 !Mathf.Approximately(_scaledSpaceCamera.aspect, _cachedAspect))
             {
                 _cachedFOV = _scaledSpaceCamera.fieldOfView;
                 _cachedAspect = _scaledSpaceCamera.aspect;
-                // Matrices will be updated in next OnPreRender
-            }
-            
-            // Check if native plugin needs catalog reload (device acquired late)
-            if (StarfieldNative.CatalogNeedsReload())
-            {
-                Debug.Log("[StarfieldCompositor] Native plugin signaled catalog reload needed");
-                StarfieldSettings.InvalidateCatalogForReload();
-                StarfieldSettings.PushSettingsToNative();
             }
         }
 

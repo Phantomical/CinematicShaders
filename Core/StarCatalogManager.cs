@@ -4,7 +4,7 @@ using System.IO;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
-using CinematicShaders.Native;
+using CinematicShaders.Shaders.Starfield;
 using UnityEngine;
 
 namespace CinematicShaders.Core
@@ -29,6 +29,10 @@ namespace CinematicShaders.Core
             IsProcedural = 4  // Bit 2: true for procedural, false for intentional (real sky/curated)
         }
         
+        // Managed copy of current catalog for save operations
+        private static StarData[] _currentCatalogStars;
+        private static int _currentHeroCount;
+
         /// <summary>
         /// Raised when the active catalog changes
         /// </summary>
@@ -39,6 +43,15 @@ namespace CinematicShaders.Core
         /// </summary>
         public static StarCatalogInfo ActiveCatalog { get; set; }
         
+        /// <summary>
+        /// Store a managed copy of the catalog for save operations
+        /// </summary>
+        public static void SetCurrentCatalog(StarData[] stars, int heroCount)
+        {
+            _currentCatalogStars = stars;
+            _currentHeroCount = heroCount;
+        }
+
         /// <summary>
         /// True if current catalog has been modified since last save
         /// </summary>
@@ -208,12 +221,12 @@ namespace CinematicShaders.Core
                     return false;
                 
                 // Read star data
-                StarfieldNative.StarDataNative[] stars;
+                StarData[] stars;
                 using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read))
                 {
                     fs.Seek(HEADER_SIZE, SeekOrigin.Begin);
                     
-                    stars = new StarfieldNative.StarDataNative[info.StarCount];
+                    stars = new StarData[info.StarCount];
                     byte[] buffer = new byte[STAR_SIZE * info.StarCount];
                     int read = fs.Read(buffer, 0, buffer.Length);
                     
@@ -230,7 +243,7 @@ namespace CinematicShaders.Core
                         try
                         {
                             Marshal.Copy(buffer, i * STAR_SIZE, ptr, STAR_SIZE);
-                            stars[i] = Marshal.PtrToStructure<StarfieldNative.StarDataNative>(ptr);
+                            stars[i] = Marshal.PtrToStructure<StarData>(ptr);
                         }
                         finally
                         {
@@ -239,8 +252,10 @@ namespace CinematicShaders.Core
                     }
                 }
                 
-                // Upload to native plugin
-                StarfieldNative.LoadCatalog(stars, info.HeroCount);
+                // Upload to compositor
+                _currentCatalogStars = stars;
+                _currentHeroCount = info.HeroCount;
+                StarfieldManager.Compositor?.UploadCatalog(stars, info.HeroCount);
                 
                 // Apply catalog rotation to settings (catalog orientation is part of the catalog)
                 // Rotation is available for both procedural and intentional catalogs
@@ -289,22 +304,15 @@ namespace CinematicShaders.Core
                 if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
                     Directory.CreateDirectory(dir);
                 
-                int count = StarfieldNative.GetCatalogSize();
-                int heroCount = StarfieldNative.GetHeroCount();
-                
-                if (count <= 0)
+                if (_currentCatalogStars == null || _currentCatalogStars.Length == 0)
                 {
                     Debug.LogWarning("[CinematicShaders] No catalog to save");
                     return false;
                 }
-                
-                // Get star data from native plugin
-                StarfieldNative.StarDataNative[] stars = StarfieldNative.GetCatalogData(count);
-                if (stars == null || stars.Length != count)
-                {
-                    Debug.LogError("[CinematicShaders] Failed to get catalog data from native");
-                    return false;
-                }
+
+                int count = _currentCatalogStars.Length;
+                int heroCount = _currentHeroCount;
+                StarData[] stars = _currentCatalogStars;
                 
                 // Build header
                 ushort flags = (ushort)(readOnly ? CatalogFlags.ReadOnly : CatalogFlags.None);
@@ -369,8 +377,8 @@ namespace CinematicShaders.Core
                     {
                         writer.Write(star.HipparcosID);
                         writer.Write(star.DistancePc);
-                        writer.Write(star.SpectralType);
-                        writer.Write(star.Flags);
+                        writer.Write((int)star.SpectralType);
+                        writer.Write((uint)star.Flags);
                         writer.Write(star.DirectionX);
                         writer.Write(star.DirectionY);
                         writer.Write(star.DirectionZ);

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using CinematicShaders.Native;
 using UnityEngine;
 
 namespace CinematicShaders.Shaders.Starfield
@@ -96,7 +95,7 @@ namespace CinematicShaders.Shaders.Starfield
 
         public struct GenerationResult
         {
-            public StarfieldNative.StarDataNative[] Stars;
+            public StarData[] Stars;
             public int HeroCount;
             public int TotalCount;
         }
@@ -110,7 +109,7 @@ namespace CinematicShaders.Shaders.Starfield
         /// </summary>
         public static GenerationResult Generate(GenerationParams p)
         {
-            var tempCatalog = new List<StarfieldNative.StarDataNative>(p.RequestedCount * 2);
+            var tempCatalog = new List<StarData>(p.RequestedCount * 2);
 
             int heroCount = p.HeroCount;
 
@@ -279,15 +278,15 @@ namespace CinematicShaders.Shaders.Starfield
                 float heroBrightnessNormalized = (heroMag - p.MinMagnitude) / heroMagRange;
 
                 // Calculate spectral type and distance
-                int spectralType = TemperatureToSpectralType(heroTemp);
+                SpectralType spectralType = TemperatureToSpectralType(heroTemp);
                 float distancePc = CalculateDistancePc(heroMag, spectralType, h.x, heroBrightnessNormalized, forcedLumClass, heroesGenerated);
 
                 // Add hero to catalog
-                tempCatalog.Add(new StarfieldNative.StarDataNative(
+                tempCatalog.Add(new StarData(
                     nextProceduralID++,    // Sequential procedural ID
                     distancePc,
                     spectralType,
-                    StarfieldNative.StarDataNative.FLAG_IS_HERO, // Mark as hero (can be named)
+                    StarFlags.IsHero, // Mark as hero (can be named)
                     dir,
                     heroMag,
                     new Color(heroColor.x, heroColor.y, heroColor.z, 1.0f),
@@ -416,11 +415,11 @@ namespace CinematicShaders.Shaders.Starfield
                 if (h.x > existenceProb) continue;
 
                 // Calculate spectral type and distance
-                int starSpectralType = TemperatureToSpectralType(temp);
+                SpectralType starSpectralType = TemperatureToSpectralType(temp);
                 float starDistancePc = CalculateDistancePc(magnitude, starSpectralType, h.x, brightnessNormalized, forcedLumClass);
 
                 // Add regular star to catalog
-                tempCatalog.Add(new StarfieldNative.StarDataNative(
+                tempCatalog.Add(new StarData(
                     nextProceduralID++,    // Sequential procedural ID
                     starDistancePc,
                     starSpectralType,
@@ -439,14 +438,14 @@ namespace CinematicShaders.Shaders.Starfield
             // Sort only the hero portion (indices 0 to heroesGenerated-1)
             if (heroesGenerated > 1)
             {
-                tempCatalog.Sort(0, heroesGenerated, Comparer<StarfieldNative.StarDataNative>.Create(
+                tempCatalog.Sort(0, heroesGenerated, Comparer<StarData>.Create(
                     (a, b) => a.Magnitude.CompareTo(b.Magnitude)));
             }
 
             // Sort regular stars by magnitude (indices heroesGenerated to end)
             if (regularGenerated > 1)
             {
-                tempCatalog.Sort(heroesGenerated, regularGenerated, Comparer<StarfieldNative.StarDataNative>.Create(
+                tempCatalog.Sort(heroesGenerated, regularGenerated, Comparer<StarData>.Create(
                     (a, b) => a.Magnitude.CompareTo(b.Magnitude)));
             }
 
@@ -455,12 +454,12 @@ namespace CinematicShaders.Shaders.Starfield
             if (finalCount == 0)
             {
                 Debug.LogWarning("[StarfieldCatalogGenerator] Generated 0 stars. Check galactic density parameters.");
-                return new GenerationResult { Stars = Array.Empty<StarfieldNative.StarDataNative>(), HeroCount = 0, TotalCount = 0 };
+                return new GenerationResult { Stars = Array.Empty<StarData>(), HeroCount = 0, TotalCount = 0 };
             }
 
             var result = new GenerationResult
             {
-                Stars = new StarfieldNative.StarDataNative[finalCount],
+                Stars = new StarData[finalCount],
                 HeroCount = heroesGenerated,
                 TotalCount = finalCount
             };
@@ -475,23 +474,23 @@ namespace CinematicShaders.Shaders.Starfield
         // ============================================================================
 
         // Calculate spectral type enum from temperature
-        private static int TemperatureToSpectralType(float temp)
+        private static SpectralType TemperatureToSpectralType(float temp)
         {
-            if (temp < 3500.0f) return 6;       // M-type (red)
-            else if (temp < 4500.0f) return 5;  // K-type (orange)
-            else if (temp < 5778.0f) return 4;  // G-type (yellow)
-            else if (temp < 7200.0f) return 3;  // F-type (yellow-white)
-            else if (temp < 9500.0f) return 2;  // A-type (white)
-            else if (temp < 20000.0f) return 1; // B-type (blue-white)
-            else return 0;                      // O-type (blue)
+            if (temp < 3500.0f) return SpectralType.M;  // M-type (red)
+            if (temp < 4500.0f) return SpectralType.K;  // K-type (orange)
+            if (temp < 5778.0f) return SpectralType.G;  // G-type (yellow)
+            if (temp < 7200.0f) return SpectralType.F;  // F-type (yellow-white)
+            if (temp < 9500.0f) return SpectralType.A;  // A-type (white)
+            if (temp < 20000.0f) return SpectralType.B; // B-type (blue-white)
+            return SpectralType.O;                      // O-type (blue)
         }
 
         // Assign luminosity class based on random hash and star properties
         // 90% Dwarfs (main sequence), 9% Giants, 1% Supergiants
-        private static LuminosityClass AssignLuminosityClass(float randomHash, int spectralType, float normalizedBrightness)
+        private static LuminosityClass AssignLuminosityClass(float randomHash, SpectralType spectralType, float normalizedBrightness)
         {
             // Bright red stars are likely giants/supergiants (red giant branch)
-            if (spectralType >= 5 && normalizedBrightness < 0.2f)
+            if (spectralType >= SpectralType.K && normalizedBrightness < 0.2f)
             {
                 // 30% chance of being a giant/supergiant if bright and red
                 if (randomHash < 0.3f)
@@ -507,23 +506,23 @@ namespace CinematicShaders.Shaders.Starfield
         }
 
         // Get absolute magnitude based on spectral type and luminosity class
-        private static float GetAbsoluteMagnitude(int spectralType, LuminosityClass lumClass)
+        private static float GetAbsoluteMagnitude(SpectralType spectralType, LuminosityClass lumClass)
         {
             // Clamp spectral type to valid range
-            spectralType = Mathf.Clamp(spectralType, 0, 6);
+            var spectralIndex = Mathf.Clamp((int)spectralType, 0, 6);
 
             switch (lumClass)
             {
                 case LuminosityClass.Supergiant:
-                    return AbsMag_Supergiant[spectralType];
+                    return AbsMag_Supergiant[spectralIndex];
                 case LuminosityClass.Giant:
-                    return AbsMag_Giant[spectralType];
+                    return AbsMag_Giant[spectralIndex];
                 case LuminosityClass.Subgiant:
                     // Subgiants are between dwarfs and giants
-                    return (AbsMag_MainSequence[spectralType] + AbsMag_Giant[spectralType]) * 0.5f;
+                    return (AbsMag_MainSequence[spectralIndex] + AbsMag_Giant[spectralIndex]) * 0.5f;
                 case LuminosityClass.Dwarf:
                 default:
-                    return AbsMag_MainSequence[spectralType];
+                    return AbsMag_MainSequence[spectralIndex];
             }
         }
 
@@ -531,7 +530,7 @@ namespace CinematicShaders.Shaders.Starfield
         // d = 10^((m - M + 5) / 5)
         // where m = apparent magnitude, M = absolute magnitude
         // forcedLumClass: optional override for luminosity class (for realistic mode)
-        private static float CalculateDistancePc(float apparentMag, int spectralType, float randomHash,
+        private static float CalculateDistancePc(float apparentMag, SpectralType spectralType, float randomHash,
             float normalizedBrightness, LuminosityClass forcedLumClass = LuminosityClass.Count, int heroIndex = -1)
         {
             // Assign luminosity class (or use forced class if provided)

@@ -1,5 +1,4 @@
 ﻿using CinematicShaders.Core;
-using CinematicShaders.Native;
 using CinematicShaders.Shaders.Starfield;
 using System.Linq;
 using UnityEngine;
@@ -98,7 +97,7 @@ namespace CinematicShaders.UI.Tabs
         public void Draw()
         {
             
-            if (!StarfieldNative.IsLoaded)
+            if (!ShaderManager.IsLoaded)
             {
                 GUILayout.Space(20);
                 GUILayout.Label(CinematicShadersUIStrings.Starfield.NativeLoadError, CinematicShadersUIResources.Styles.Error());
@@ -705,7 +704,7 @@ namespace CinematicShaders.UI.Tabs
             StarfieldSettings.RotationY = _rotationY;
             StarfieldSettings.RotationZ = _rotationZ;
 
-            StarfieldSettings.PushSettingsToNative();
+            StarfieldSettings.PushSettings();
         }
 
         private void ResetToDefaults()
