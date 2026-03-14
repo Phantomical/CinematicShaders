@@ -46,6 +46,7 @@
     <Compile Include="Core\AtmosphericScatteringData.cs" />
     <Compile Include="Core\CinematicShadersAddon.cs" />
     <Compile Include="Core\GTAOSettings.cs" />
+    <Compile Include="Core\ShaderManager.cs" />
     <Compile Include="Core\StarCatalogInfo.cs" />
     <Compile Include="Core\StarCatalogManager.cs" />
     <Compile Include="Core\StarfieldPerSaveSettings.cs" />
